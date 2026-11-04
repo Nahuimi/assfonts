@@ -2,7 +2,7 @@
 
 English | [简体中文](README_zh_CN.md)
 
-A Rust CLI tool for ASS subtitle font indexing, matching, subsetting, and embedding.
+A Rust tool for ASS subtitle font indexing, matching, subsetting, and embedding, with both a command line interface and a native desktop GUI.
 
 ## Features
 
@@ -12,6 +12,7 @@ A Rust CLI tool for ASS subtitle font indexing, matching, subsetting, and embedd
 - **Font Embedding**: Embed subsetted fonts directly into ASS files as `[Fonts]` section
 - **Multi-file Processing**: Process multiple ASS files in parallel
 - **TTC/OTC Support**: Extract individual faces from TrueType/OpenType Collection fonts
+- **Desktop GUI**: A native `assfonts-gui` front end for processing, font indexing, subtitle renaming, and logs — see [GUI](#gui)
 
 ## Installation
 
@@ -127,15 +128,59 @@ assfonts -i show.sc.ass -i show.tc.ass -o ./out -f C:/Windows/Fonts --format mkv
 assfonts -i show.sc.ass -o ./out -f C:/Windows/Fonts --format mks
 ```
 
-## Documentation
+## GUI
 
-- [Project index](PROJECT_INDEX.md) — task-to-document routing
-- [Porting plan: MKS/MKV muxing + gpui-kit GUI](docs/context/PLAN.md) — active development plan
-- [Current status](docs/context/NOW.md)
+The repository also ships `assfonts-gui`, a native desktop front end. It is a
+Cargo workspace member under [`gui/`](gui) built on
+[gpui-kit](https://crates.io/crates/gpui-kit) 0.8 and links this crate as a
+library, so the GUI has no business logic of its own: it drives the same
+pipeline and produces the same output as the CLI. All settings are stored in a
+portable `gui.toml` next to the executable; the interface itself is currently
+Chinese-only.
 
-## Related Projects
+### Build and Run
 
-- [assfonts](https://github.com/wyzdwdz/assfonts) - Original C++ implementation
+```bash
+# build just the GUI
+cargo build --release -p assfonts-gui
+
+# run it
+target/release/assfonts-gui.exe
+
+# or from source
+cargo run -p assfonts-gui
+```
+
+The GUI is Windows-first (windowed build with no console host and a custom,
+flat title bar) and also builds on the other platforms gpui-kit supports.
+
+### Screenshots
+
+| Process | Fonts | Rename |
+|:---:|:---:|:---:|
+| [![Process page](screenshot/process.jpg)](screenshot/process.jpg) | [![Fonts page](screenshot/fonts.jpg)](screenshot/fonts.jpg) | [![Rename page](screenshot/rename.jpg)](screenshot/rename.jpg) |
+
+### Pages
+
+| Page | What it does |
+|------|--------------|
+| Process | Drop subtitle files/folders and, for `mkv`, media files; rows show the paired video, subtitles, and output. Pick the format (`ass/ssa 内嵌字体` = embed, `mks 独立字幕`, `mkv 封装视频`) and muxer, then run with live logs, progress, and cancel — or use 测试 to check fonts/glyphs only, writing no output |
+| Fonts | Browses `fonts.db` by path / display name / normalized name / weight / alias with a search box and a "show first N" cap, and rebuilds the index from the `fonts.db` directory plus the index font directories |
+| Rename | Drop video and subtitle folders (scanned recursively; extensions decide the type); videos and subtitle groups are paired in SubRenamer order and subtitle names are aligned to the video names in a video / subtitle / final-name table, with suffix rules, extension sets, move-or-copy mode, conflict markers, apply, and undo |
+| Logs | Full processing log with colorized error lines, also saveable to a log file |
+| Settings | Processing switches (strictness, missing fonts/glyphs, CRC renaming, character compatibility, embedded fonts, keep temp, keep original subtitle tracks), subtitle track naming, custom muxer/ffprobe paths, and rename behaviour (write next to the video, copy instead of move) |
+
+Files and folders can be dragged onto the page or the individual inputs; input
+decoding, embedded-font extraction, and caches behave exactly as in the CLI.
+The process page header shows green/gray dots for `mkvmerge` and `ffmpeg` found
+on `PATH`, and long jobs run on a background thread so the window stays
+responsive.
+
+## Acknowledgements
+
+- [assfonts](https://github.com/wyzdwdz/assfonts) — the original C++ implementation this project ports.
+- [subtitle-renamer](https://github.com/nuthx/subtitle-renamer) — the rename feature (video/subtitle pairing and file renaming used in `--format mks|mkv` grouping and the GUI Rename page) is based on and borrows from this project.
+- [AddSubFontMKV_py](https://github.com/DYY-Studio/AddSubFontMKV_py) — the subsetting and muxing pipeline ([`src/embed.rs`](src/embed.rs), [`src/rename.rs`](src/rename.rs), [`src/mux/`](src/mux/)) borrows from this project: UU-encoded `[Fonts]` handling, sfnt `name` table rewriting for CRC renames, and muxing fonts as Matroska attachments.
 
 ## License
 

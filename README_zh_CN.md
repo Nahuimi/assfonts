@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.md)
 
-一个用 Rust 编写的 ASS 字幕字体索引、匹配、子集化和嵌入的命令行工具。
+一个用 Rust 编写的 ASS 字幕字体索引、匹配、子集化和嵌入工具，同时提供命令行界面和原生桌面 GUI。
 
 ## 功能特性
 
@@ -12,6 +12,7 @@
 - **字体嵌入**：将子集化后的字体直接嵌入到 ASS 文件的 `[Fonts]` 区域
 - **多文件处理**：并行处理多个 ASS 文件
 - **TTC/OTC 支持**：支持从 TrueType/OpenType Collection 字体中提取单个字体面
+- **桌面 GUI**：原生 `assfonts-gui` 前端，覆盖处理、字体索引、字幕重命名与日志，见 [GUI](#gui)
 
 ## 安装
 
@@ -127,15 +128,51 @@ assfonts -i show.sc.ass -i show.tc.ass -o ./out -f C:/Windows/Fonts --format mkv
 assfonts -i show.sc.ass -o ./out -f C:/Windows/Fonts --format mks
 ```
 
-## 文档
+## GUI
 
-- [项目索引](PROJECT_INDEX.md) — 任务到文档的路由
-- [移植计划：MKS/MKV 封装 + gpui-kit GUI](docs/context/PLAN.md) — 进行中的开发计划
-- [当前状态](docs/context/NOW.md)
+仓库同时提供原生桌面前端 `assfonts-gui`：它是 [`gui/`](gui) 下的 Cargo workspace 成员，基于
+[gpui-kit](https://crates.io/crates/gpui-kit) 0.8 构建，以库的形式依赖本 crate，自身不含业务逻辑——
+与 CLI 走同一条处理管线、输出结果一致。所有设置保存在可执行文件旁的便携 `gui.toml` 中。
 
-## 相关项目
+### 构建与运行
 
-- [assfonts](https://github.com/wyzdwdz/assfonts) - 原始 C++ 实现
+```bash
+# 只构建 GUI
+cargo build --release -p assfonts-gui
+
+# 运行
+target/release/assfonts-gui.exe
+
+# 或从源码运行
+cargo run -p assfonts-gui
+```
+
+GUI 以 Windows 为主（无控制台的窗口化程序，自绘扁平标题栏），同时也能在 gpui-kit 支持的其他平台构建。
+
+### 截图
+
+| 处理 | 字体 | 重命名 |
+|:---:|:---:|:---:|
+| [![处理页](screenshot/process.jpg)](screenshot/process.jpg) | [![字体页](screenshot/fonts.jpg)](screenshot/fonts.jpg) | [![重命名页](screenshot/rename.jpg)](screenshot/rename.jpg) |
+
+### 页面
+
+| 页面 | 功能 |
+|------|------|
+| 处理 | 拖入字幕文件/文件夹（`mkv` 模式还可拖入媒体文件），表格逐行显示视频、字幕与产物；选择格式（`ass/ssa 内嵌字体`、`mks 独立字幕`、`mkv 封装视频`）与封装器后运行，带实时日志、进度与取消；另有「测试」只检查字体与字形，不写任何输出 |
+| 字体 | 按 path / 名称 / 别名 / 字重搜索并浏览 `fonts.db`（「显示前 N 条」限制行数），在底部填写 `fonts.db` 目录与索引字体目录后重建索引 |
+| 重命名 | 拖入视频与字幕文件夹（目录递归扫描，扩展名决定归属），按 SubRenamer 方式顺序配对，在「视频文件名 / 字幕文件名 / 最终文件名」三列表中把字幕名对齐到视频名；支持后缀规则、扩展名集合、移动/复制、冲突标记、应用与撤销 |
+| 日志 | 完整处理日志，错误行标红，可保存为日志文件 |
+| 设置 | 处理开关（严格模式、缺字体/缺字、CRC 改名、字符兼容、使用内嵌字体、保留临时目录、保留原字幕轨）、字幕轨命名、自定义封装器/ffprobe 路径，以及重命名行为（写入视频目录、复制而非移动） |
+
+支持把文件/文件夹拖放到页面或具体输入框；输入解码、内嵌字体提取与缓存行为与 CLI 完全一致。
+处理页页头以绿/灰圆点显示 `PATH` 中是否找到 `mkvmerge` / `ffmpeg`，耗时任务在后台线程执行，窗口不会卡死。
+
+## 致谢
+
+- [assfonts](https://github.com/wyzdwdz/assfonts) — 本项目移植自的原始 C++ 实现。
+- [subtitle-renamer](https://github.com/nuthx/subtitle-renamer) — 重命名功能（用于 `--format mks|mkv` 分组与 GUI 重命名页的视频/字幕配对与文件名对齐）使用了并借鉴了该项目的做法。
+- [AddSubFontMKV_py](https://github.com/DYY-Studio/AddSubFontMKV_py) — 子集化与封装管线（[`src/embed.rs`](src/embed.rs)、[`src/rename.rs`](src/rename.rs)、[`src/mux/`](src/mux/)）借鉴了该项目：`[Fonts]` 段的 UUE 编解码、按 CRC 改名时重写 sfnt `name` 表，以及把字体作为 Matroska 附件封装。
 
 ## 许可证
 
