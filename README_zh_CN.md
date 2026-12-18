@@ -131,7 +131,7 @@ assfonts -i show.sc.ass -o ./out -f C:/Windows/Fonts --format mks
 ## GUI
 
 仓库同时提供原生桌面前端 `assfonts-gui`：它是 [`gui/`](gui) 下的 Cargo workspace 成员，基于
-[gpui-kit](https://crates.io/crates/gpui-kit) 0.8 构建，以库的形式依赖本 crate，自身不含业务逻辑——
+[gpui-kit](https://crates.io/crates/gpui-kit) 1.0 构建，以库的形式依赖本 crate，自身不含业务逻辑——
 与 CLI 走同一条处理管线、输出结果一致。所有设置保存在可执行文件旁的便携 `gui.toml` 中。
 
 ### 构建与运行

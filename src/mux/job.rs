@@ -72,12 +72,15 @@ pub fn subtitle_comment(sub_stem: &str, media_stem: &str) -> Option<String> {
         return None;
     }
     let rest = &sub_stem[media_stem.len()..];
-    rest_comment(rest)
+    gmkv_comment(rest).or_else(|| rest_comment(rest))
 }
 
 /// Comment when there is no media: the text after the first dot of the stem.
 /// `[Group] Show - 01 [1080p].sc` -> `sc`, `subtitle` -> None.
 pub fn standalone_comment(sub_stem: &str) -> Option<String> {
+    if let Some(marker) = gmkv_marker(sub_stem) {
+        return Some(marker.to_string());
+    }
     let (_, rest) = sub_stem.split_once('.')?;
     rest_comment(rest)
 }
@@ -90,6 +93,76 @@ fn rest_comment(rest: &str) -> Option<String> {
     } else {
         Some(comment.to_string())
     }
+}
+
+/// gMKVExtractGUI appends the track number and its language code to the media
+/// stem, e.g. `01_track4_[chi]` or `Show 01_track4_[jpn]`. Recognise that
+/// trailing marker so rename/mux pairing sees all extracted tracks as belonging
+/// to the same media file instead of treating each track as a new subtitle
+/// group. One or more `_[...]` tags are accepted after the track number.
+fn gmkv_marker(stem: &str) -> Option<&str> {
+    let mut search_end = stem.len();
+    while let Some(underscore) = stem[..search_end].rfind('_') {
+        let marker_start = underscore + 1;
+        if underscore > 0 && is_gmkv_track_marker(&stem[marker_start..]) {
+            return Some(&stem[marker_start..]);
+        }
+        search_end = underscore;
+    }
+    None
+}
+
+fn gmkv_marker_start(stem: &str) -> Option<usize> {
+    let marker = gmkv_marker(stem)?;
+    Some(stem.len() - marker.len())
+}
+
+fn gmkv_base(stem: &str) -> Option<&str> {
+    let marker_start = gmkv_marker_start(stem)?;
+    // `gmkv_marker_start` points just past the separating underscore.
+    let base = stem[..marker_start - 1].trim_end_matches('.');
+    (!base.is_empty()).then_some(base)
+}
+
+fn gmkv_comment(rest: &str) -> Option<String> {
+    let comment = rest.trim_start_matches('.');
+    let comment = comment.strip_prefix('_').unwrap_or(comment);
+    is_gmkv_track_marker(comment).then(|| comment.to_string())
+}
+
+fn is_gmkv_track_marker(marker: &str) -> bool {
+    let Some(rest) = marker
+        .get(.."track".len())
+        .filter(|head| head.eq_ignore_ascii_case("track"))
+        .map(|_| &marker["track".len()..])
+    else {
+        return false;
+    };
+    let digits = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return false;
+    }
+
+    let mut tail = &rest[digits..];
+    while !tail.is_empty() {
+        let Some(after_underscore) = tail.strip_prefix('_') else {
+            return false;
+        };
+        let Some(after_open) = after_underscore.strip_prefix('[') else {
+            return false;
+        };
+        let Some(close) = after_open.find(']') else {
+            return false;
+        };
+        if close == 0 {
+            return false;
+        }
+        tail = &after_open[close + 1..];
+    }
+    true
 }
 
 /// Pair media files with subtitles by case-insensitive stem prefix.
@@ -302,16 +375,12 @@ pub struct TrackMetaOptions<'a> {
 }
 
 impl TrackMetaOptions<'_> {
-    fn join(&self, fansub: Option<&str>, language: Option<&str>) -> Option<String> {
+    fn join(fansub: Option<&str>, language: Option<&str>) -> Option<String> {
         let mut parts: Vec<&str> = Vec::new();
-        if self.fansub_enabled
-            && let Some(value) = fansub
-        {
+        if let Some(value) = fansub {
             parts.push(value);
         }
-        if self.language_enabled
-            && let Some(value) = language
-        {
+        if let Some(value) = language {
             parts.push(value);
         }
         if parts.is_empty() {
@@ -326,17 +395,15 @@ impl TrackMetaOptions<'_> {
 
 /// 按「字幕组 + 语言分类」计算轨道标题与语言标记；手动覆盖优先于内置表。
 ///
-/// 例：英文 `KTXP-TC`、中文 `极影字幕社-繁体`；两后缀都关时标题为 `None`。
+/// 例：英文 `KTXP-TC`、中文 `极影字幕社-繁体`；未手动覆盖且两后缀都关时标题
+/// 为 `None`。
 ///
 /// 右键只设置了字幕组（或只设置了语言）时，另一项回退到内置表的自动识别，
 /// 否则轨道标题会缺一段、语言标记退化成 `und`。
 pub fn subtitle_track_meta(comment: Option<&str>, options: &TrackMetaOptions<'_>) -> TrackMeta {
-    let Some(comment) = comment else {
-        return TrackMeta::default();
-    };
-    let key = naming_key(Some(comment), options.categories);
-    let category = classify_in(options.categories, comment);
-    let group = detect_fansub_group(comment, options.groups);
+    let key = naming_key(comment, options.categories);
+    let category = comment.and_then(|comment| classify_in(options.categories, comment));
+    let group = comment.and_then(|comment| detect_fansub_group(comment, options.groups));
     let auto_fansub = group.map(|group| match options.style {
         TrackNameStyle::English => group.abbr.as_str(),
         TrackNameStyle::Chinese => group.name.as_str(),
@@ -347,27 +414,34 @@ pub fn subtitle_track_meta(comment: Option<&str>, options: &TrackMetaOptions<'_>
     });
 
     let over = options.overrides.get(&key);
-    let fansub = over.and_then(|over| over.fansub.as_deref()).or(auto_fansub);
-    let language_suffix = over
-        .and_then(|over| over.language.as_deref())
-        .or(auto_language);
-    let language = over
-        .and_then(|over| over.language.as_deref())
+    let fansub_override = over.and_then(|over| over.fansub.as_deref());
+    let language_override = over.and_then(|over| over.language.as_deref());
+    let fansub =
+        fansub_override.or_else(|| options.fansub_enabled.then_some(auto_fansub).flatten());
+    let language_suffix =
+        language_override.or_else(|| options.language_enabled.then_some(auto_language).flatten());
+    let language = language_override
         .and_then(language_tag_for_text)
         .or_else(|| category.and_then(language_tag_for_category))
         .map(str::to_string);
 
     TrackMeta {
-        title: options.join(fansub, language_suffix),
+        title: TrackMetaOptions::join(fansub, language_suffix),
         language,
     }
 }
 
 /// Subtitle "base name": the part before the first `.` within the last 15
 /// characters (i.e. the name minus a trailing comment like `.sc.ass`), as
-/// SubRenamer groups multi-language subtitle sets. Falls back to the whole
-/// stem when no `.` is found in the window.
+/// SubRenamer groups multi-language subtitle sets. A gMKVExtractGUI trailing
+/// `_trackN_[lang]` marker is stripped and the remaining original stem is used
+/// verbatim, so tracks from one episode stay grouped without collapsing dotted
+/// episode names. Falls back to the whole stem when no `.` is found in the
+/// window.
 pub fn subtitle_base_name(stem: &str) -> String {
+    if let Some(base) = gmkv_base(stem) {
+        return base.to_string();
+    }
     let window_start = stem.len().saturating_sub(15);
     if let Some(window) = stem.get(window_start..)
         && let Some(dot) = window.find('.')
@@ -1277,6 +1351,18 @@ mod tests {
         assert_eq!(subtitle_comment("video", "video"), None);
         assert_eq!(subtitle_comment("other.sc", "video"), None);
         assert_eq!(subtitle_comment("vide", "video"), None);
+        assert_eq!(
+            subtitle_comment("01_track4_[chi]", "01").as_deref(),
+            Some("track4_[chi]")
+        );
+        assert_eq!(
+            subtitle_comment("Show 01_track4_[jpn]", "Show 01").as_deref(),
+            Some("track4_[jpn]")
+        );
+        assert_eq!(
+            subtitle_comment("Show.01_track4_[chi]", "Show.01").as_deref(),
+            Some("track4_[chi]")
+        );
     }
 
     #[test]
@@ -1296,6 +1382,14 @@ mod tests {
         );
         assert_eq!(standalone_comment("subtitle"), None);
         assert_eq!(standalone_comment("name.sc.subset").as_deref(), Some("sc"));
+        assert_eq!(
+            standalone_comment("01_track4_[chi]").as_deref(),
+            Some("track4_[chi]")
+        );
+        assert_eq!(
+            standalone_comment("Show.01_track4_[chi]").as_deref(),
+            Some("track4_[chi]")
+        );
     }
 
     #[test]
@@ -1478,6 +1572,13 @@ mod tests {
         // Heuristic grouping key (SubRenamer semantics: first dot in the
         // trailing window) — same-series multi-language subs share one key.
         assert_eq!(subtitle_base_name("a.tiny.01.tc"), "a");
+        // gMKVExtractGUI output: track number + language bracket belong to the
+        // same media stem instead of forming separate subtitle groups.
+        assert_eq!(subtitle_base_name("01_track4_[chi]"), "01");
+        assert_eq!(subtitle_base_name("Show 01_track5_[chi]"), "Show 01");
+        // Dotted original stems stay distinct instead of collapsing to the
+        // first dot in the 15-character heuristic window.
+        assert_eq!(subtitle_base_name("Show.01_track4_[chi]"), "Show.01");
 
         // Differently-structured names pair purely by order.
         let videos = vec![
@@ -1659,6 +1760,89 @@ mod rename_tests {
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0].1.len(), 2);
         assert_eq!(pairs[1].0, None, "second subtitle group has no video");
+    }
+
+    #[test]
+    fn gmkv_extract_tracks_group_under_one_video_and_keep_distinct_overrides() {
+        use std::collections::BTreeMap;
+
+        let videos = paths(&["dir/01.mkv"]);
+        let subs = paths(&["dir/01_track4_[chi].ass", "dir/01_track5_[chi].ass"]);
+        let pairs = pair_rename_groups(&videos, &subs);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0.as_deref(), Some(Path::new("dir/01.mkv")));
+        assert_eq!(pairs[0].1.len(), 2);
+
+        let categories = super::default_suffix_categories();
+        let groups = super::default_fansub_groups();
+        let rule = keep();
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            "track4_[chi]".to_string(),
+            super::SuffixOverride {
+                fansub: None,
+                language: Some("SC".to_string()),
+            },
+        );
+        overrides.insert(
+            "track5_[chi]".to_string(),
+            super::SuffixOverride {
+                fansub: None,
+                language: Some("TC".to_string()),
+            },
+        );
+        let naming = super::RenameNaming {
+            options: RenameOptions {
+                move_to_video_dir: true,
+                fansub_suffix: false,
+                language_suffix: false,
+            },
+            rule: &rule,
+            categories: &categories,
+            groups: &groups,
+            overrides: &overrides,
+        };
+        let rows = super::build_rename_rows_with(&pairs, &naming, &never_exists);
+        assert_eq!(
+            entry_targets(&rows),
+            paths(&["dir/01.SC.ass", "dir/01.TC.ass"])
+        );
+    }
+
+    #[test]
+    fn manual_override_works_for_commentless_one_to_one_pair() {
+        use std::collections::BTreeMap;
+
+        let videos = paths(&["dir/01.mkv"]);
+        let subs = paths(&["dir/01.ass"]);
+        let pairs = pair_rename_groups(&videos, &subs);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].1.len(), 1);
+
+        let categories = super::default_suffix_categories();
+        let groups = super::default_fansub_groups();
+        let rule = keep();
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            String::new(),
+            super::SuffixOverride {
+                fansub: Some("KTXP".to_string()),
+                language: Some("SC".to_string()),
+            },
+        );
+        let naming = super::RenameNaming {
+            options: RenameOptions {
+                move_to_video_dir: true,
+                fansub_suffix: false,
+                language_suffix: false,
+            },
+            rule: &rule,
+            categories: &categories,
+            groups: &groups,
+            overrides: &overrides,
+        };
+        let rows = super::build_rename_rows_with(&pairs, &naming, &never_exists);
+        assert_eq!(entry_targets(&rows), paths(&["dir/01.KTXP.SC.ass"]));
     }
 
     #[test]
@@ -2208,6 +2392,33 @@ mod track_meta_tests {
         };
         let got = subtitle_track_meta(Some("Show 01.KTXP.sc"), &options);
         assert_eq!(got.title.as_deref(), Some("KTXP-XL"));
+        assert_eq!(got.language.as_deref(), Some("zh-Hans"));
+    }
+
+    #[test]
+    fn manual_override_for_commentless_subtitle_still_sets_track_title() {
+        let categories = default_categories().to_vec();
+        let groups = default_fansub_groups();
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            String::new(),
+            SuffixOverride {
+                fansub: Some("KTXP".to_string()),
+                language: Some("SC".to_string()),
+            },
+        );
+        // Manual suffix choices must survive even when both automatic suffix
+        // switches are off.
+        let options = TrackMetaOptions {
+            categories: &categories,
+            groups: &groups,
+            overrides: &overrides,
+            style: TrackNameStyle::English,
+            fansub_enabled: false,
+            language_enabled: false,
+        };
+        let got = subtitle_track_meta(None, &options);
+        assert_eq!(got.title.as_deref(), Some("KTXP-SC"));
         assert_eq!(got.language.as_deref(), Some("zh-Hans"));
     }
 }

@@ -29,14 +29,14 @@ fn main() {
         Theme::change(resolve_theme_mode(0, cx), None, cx);
 
         let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(size(px(1000.), px(680.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(680.)), cx)),
             ..TitleBar::window_options()
         };
 
         gpui_kit::open_window(window_options, cx, |window, cx| {
             cx.new(|cx| AssfontsApp::new(window, cx))
         })
-        .expect("Failed to open window");
+        .detach_and_log_err(cx);
     });
 }
 

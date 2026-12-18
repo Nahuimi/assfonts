@@ -618,7 +618,7 @@ fn process_single_input(
     options: &RunOptions,
     fonts: &[FontRecord],
     font_bytes_cache: &DashMap<PathBuf, Vec<u8>>,
-    _reporter: &dyn ProgressReporter,
+    reporter: &dyn ProgressReporter,
 ) -> Result<RunReport> {
     let processed_content = load_and_preprocess_ass(input)?;
 
@@ -630,6 +630,7 @@ fn process_single_input(
         expand_compat_chars(&mut pending.required_chars, options.char_compatible);
     }
 
+    report_missing_fonts(reporter, Some(input), &missing_fonts);
     if options.strict && !missing_fonts.is_empty() {
         bail!(AssfontsError::MissingFonts(
             input.to_path_buf(),
@@ -647,6 +648,7 @@ fn process_single_input(
             &pending.normalized_name,
             &pending.record,
             &context,
+            reporter,
         )?;
 
         embedded_fonts.push(processed.embedded_font);
@@ -869,6 +871,7 @@ fn mux_group(
 ) -> Result<Vec<RunReport>> {
     let mut per_sub_missing = Vec::with_capacity(subs.len());
     let mut pending_lists = Vec::with_capacity(subs.len());
+    let mut first_strict_missing: Option<(PathBuf, Vec<String>)> = None;
     for sub in subs {
         let Some(analysis) = analyses.get(sub) else {
             bail!(AssfontsError::Font(format!(
@@ -877,11 +880,19 @@ fn mux_group(
             )));
         };
         let (pending, missing) = build_pending_processes(analysis, fonts);
-        if options.strict && !missing.is_empty() {
-            bail!(AssfontsError::MissingFonts(sub.clone(), missing));
+        if !missing.is_empty() {
+            report_missing_fonts(reporter, Some(sub), &missing);
+            if first_strict_missing.is_none() {
+                first_strict_missing = Some((sub.clone(), missing.clone()));
+            }
         }
         per_sub_missing.push(missing);
         pending_lists.push(pending);
+    }
+    if options.strict
+        && let Some((sub, missing)) = first_strict_missing
+    {
+        bail!(AssfontsError::MissingFonts(sub, missing));
     }
     let mut merged = merge_pending(pending_lists);
     for pending in &mut merged {
@@ -928,9 +939,26 @@ fn mux_group(
                         )),
                     ));
                 }
+                reporter.report(format!(
+                    "  ✗ 字体子集化失败，已保留原字体：{}（{}#{}）：{err}",
+                    pending.record.display_name,
+                    pending.record.path.display(),
+                    pending.record.face_index
+                ));
                 original.clone()
             }
         };
+
+        let (required_count, _, mut missing_chars) = measure_font_coverage(
+            &bytes,
+            pending.record.face_index,
+            Some(&pending.required_chars),
+            usize::MAX,
+        );
+        missing_chars.sort_unstable();
+        if !missing_chars.is_empty() {
+            report_font_coverage(reporter, &pending.record, required_count, &missing_chars);
+        }
 
         let extension = mux::sfnt_extension(&bytes);
         let (crc, base) = if options.rename_fonts {
@@ -1287,6 +1315,7 @@ fn process_font_request(
     normalized_name: &str,
     record: &FontRecord,
     context: &FontProcessContext<'_>,
+    reporter: &dyn ProgressReporter,
 ) -> Result<FontProcessResult> {
     let extension = record
         .path
@@ -1312,6 +1341,7 @@ fn process_font_request(
         required_chars,
         &original_bytes,
         subset_bytes,
+        reporter,
     )?;
 
     Ok(FontProcessResult {
@@ -1330,6 +1360,7 @@ fn build_coverage_report(
     required_chars: &HashSet<char>,
     original_bytes: &[u8],
     subset_bytes: Result<Vec<u8>>,
+    reporter: &dyn ProgressReporter,
 ) -> Result<(Option<GlyphCoverageReport>, Vec<u8>)> {
     let (subset_bytes, error) = match subset_bytes {
         Ok(bytes) => (bytes, None),
@@ -1337,19 +1368,30 @@ fn build_coverage_report(
             if options.strict && !options.allow_error_fonts {
                 return Err(err);
             }
+            reporter.report(format!(
+                "  ✗ 字体子集化失败，已保留原字体：{}（{}#{}）：{err}",
+                record.display_name,
+                record.path.display(),
+                record.face_index
+            ));
             (original_bytes.to_vec(), Some(err))
         }
     };
 
-    if !options.strict && !options.report {
-        return Ok((None, subset_bytes));
-    }
-
     let coverage_face_index = record.face_index;
-    let (required_count, supported_count, missing_sample) =
-        measure_font_coverage(&subset_bytes, coverage_face_index, Some(required_chars), 12);
-    let missing_sample: Vec<String> = missing_sample
-        .into_iter()
+    let (required_count, supported_count, mut missing_chars) = measure_font_coverage(
+        &subset_bytes,
+        coverage_face_index,
+        Some(required_chars),
+        usize::MAX,
+    );
+    missing_chars.sort_unstable();
+    if !missing_chars.is_empty() {
+        report_font_coverage(reporter, record, required_count, &missing_chars);
+    }
+    let missing_sample: Vec<String> = missing_chars
+        .iter()
+        .take(12)
         .map(|character| character.to_string())
         .collect();
 
@@ -1377,6 +1419,24 @@ fn build_coverage_report(
     };
 
     Ok((coverage, subset_bytes))
+}
+
+fn report_missing_fonts(
+    reporter: &dyn ProgressReporter,
+    subject: Option<&std::path::Path>,
+    missing_fonts: &[String],
+) {
+    if missing_fonts.is_empty() {
+        return;
+    }
+    let subject = subject
+        .map(|path| format!("（{}）", path.display()))
+        .unwrap_or_default();
+    reporter.report(format!(
+        "  ✗ 缺少字体（{}）：{}{subject}",
+        missing_fonts.len(),
+        missing_fonts.join("、"),
+    ));
 }
 
 fn make_resolved_key(record: &FontRecord) -> ResolvedFontKey {
@@ -1880,6 +1940,58 @@ mod tests {
         assert!(messages.iter().any(|m| m.contains("处理 examples")));
 
         let _ = std::fs::remove_dir_all(output);
+    }
+
+    #[test]
+    fn run_process_reports_missing_fonts_in_the_log() {
+        use std::sync::Mutex;
+
+        struct RecordingReporter {
+            messages: Mutex<Vec<String>>,
+        }
+        impl super::ProgressReporter for RecordingReporter {
+            fn report(&self, message: String) {
+                self.messages.lock().unwrap().push(message);
+            }
+
+            fn cancelled(&self) -> bool {
+                false
+            }
+        }
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dummy_fonts = std::env::temp_dir().join(format!("assfonts-dummy-fonts-{unique}"));
+        std::fs::create_dir_all(&dummy_fonts).unwrap();
+        // Keep the font source non-empty so processing reaches the missing-font
+        // report instead of stopping at `MissingFontSource`. The dummy face
+        // cannot satisfy either Arial or Code from examples/sample.ass.
+        std::fs::write(dummy_fonts.join("dummy.ttf"), b"not-a-font").unwrap();
+        let output = std::env::temp_dir().join(format!("assfonts-missing-log-{unique}"));
+
+        let mut options = base_options(output.clone());
+        options.fontpaths = Some(vec![dummy_fonts.clone()]);
+        // Strict mode is off (the GUI default): processing continues, but the
+        // missing fonts must still be visible in the log just like 「测试」.
+        options.strict = false;
+
+        let reporter = RecordingReporter {
+            messages: Mutex::new(Vec::new()),
+        };
+        super::run_process(options, &reporter).unwrap();
+
+        let messages = reporter.messages.lock().unwrap();
+        assert!(
+            messages
+                .iter()
+                .any(|line| { line.contains("缺少字体") && line.contains("Arial") })
+        );
+
+        drop(messages);
+        let _ = std::fs::remove_dir_all(&dummy_fonts);
+        let _ = std::fs::remove_dir_all(&output);
     }
 
     #[test]

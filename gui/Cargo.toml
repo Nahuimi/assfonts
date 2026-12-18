@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 assfonts = { path = ".." }
-gpui-kit = "0.8"
+gpui-kit = "1.0"
 smol = "2"
 walkdir = "2"
 serde = { version = "1", features = ["derive"] }

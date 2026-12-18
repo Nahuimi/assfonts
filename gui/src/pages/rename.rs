@@ -63,6 +63,20 @@ impl AssfontsApp {
                     entry.language.clone()
                 }
             })
+            .or_else(|| {
+                // 处理页也会复用这个行内输入框；那时 rename_rows 可能为空，
+                // 所以再从 process_rows 里查找当前生效值。
+                self.process_rows
+                    .iter()
+                    .find(|row| !row.media_only && row.key == key)
+                    .and_then(|row| {
+                        if kind == 0 {
+                            row.fansub.clone()
+                        } else {
+                            row.language.clone()
+                        }
+                    })
+            })
             .unwrap_or_default();
         let input = self.custom_suffix_input.clone();
         input.update(cx, |input, cx| input.replace_all(&current, window, cx));
@@ -89,9 +103,6 @@ impl AssfontsApp {
         value: String,
         cx: &mut Context<Self>,
     ) {
-        if key.is_empty() {
-            return;
-        }
         let value = (!value.trim().is_empty()).then(|| value.trim().to_string());
         let entry = self.rename_overrides.entry(key).or_default();
         match kind {

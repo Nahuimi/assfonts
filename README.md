@@ -132,7 +132,7 @@ assfonts -i show.sc.ass -o ./out -f C:/Windows/Fonts --format mks
 
 The repository also ships `assfonts-gui`, a native desktop front end. It is a
 Cargo workspace member under [`gui/`](gui) built on
-[gpui-kit](https://crates.io/crates/gpui-kit) 0.8 and links this crate as a
+[gpui-kit](https://crates.io/crates/gpui-kit) 1.0 and links this crate as a
 library, so the GUI has no business logic of its own: it drives the same
 pipeline and produces the same output as the CLI. All settings are stored in a
 portable `gui.toml` next to the executable; the interface itself is currently

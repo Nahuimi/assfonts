@@ -249,9 +249,6 @@ impl AssfontsApp {
     /// 右键「设为默认字幕」：按归类键记录，其它视频的同类字幕自动生效；
     /// 再点一次同一个键就取消默认。
     pub(crate) fn set_default_track(&mut self, key: String, cx: &mut Context<Self>) {
-        if key.is_empty() {
-            return;
-        }
         self.default_track_key = if self.default_track_key.as_deref() == Some(key.as_str()) {
             None
         } else {
@@ -430,7 +427,7 @@ impl AssfontsApp {
                 let default_star = (!embed
                     && !row.media_only
                     && match &self.default_track_key {
-                        Some(key) => !key.is_empty() && row.key.eq_ignore_ascii_case(key),
+                        Some(key) => row.key.eq_ignore_ascii_case(key),
                         None => offset == 0,
                     })
                 .then(|| {
@@ -439,6 +436,13 @@ impl AssfontsApp {
                         .flex_none()
                         .text_color(cx.theme().warning)
                 });
+                let editing = self
+                    .rename_edit_key
+                    .as_ref()
+                    .filter(|(_, edit_key)| {
+                        !row.media_only && row.key.as_str() == edit_key.as_str()
+                    })
+                    .map(|_| &self.custom_suffix_input);
                 let sub_cell = h_flex()
                     .flex_1()
                     .min_w_0()
@@ -456,8 +460,13 @@ impl AssfontsApp {
                             } else {
                                 display_name(&row.sub)
                             }),
-                    )
-                    .children(pills);
+                    );
+                let sub_cell = if let Some(input) = editing {
+                    // 右键“自定义…”：标签位置换成输入框，回车提交。
+                    sub_cell.child(div().w(px(130.)).ml_1().child(Input::new(input)))
+                } else {
+                    sub_cell.children(pills)
+                };
                 // 占位行没有字幕，不给字幕右键菜单。
                 let sub_cell = if row.media_only {
                     sub_cell.into_any_element()
